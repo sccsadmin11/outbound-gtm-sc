@@ -146,6 +146,31 @@ class TestWaterfalls(unittest.TestCase):
         self.assertEqual(hit["source"], "blitz")
         self.assertEqual(called, ["quickenrich", "blitz"])
 
+    def test_email_waterfall_replays_misses_by_profile(self):
+        ew = load("05-email-waterfall/scripts/email_waterfall.py")
+        rows = [dict(full_name="Jo Li", linkedin_url=url, index=i)
+                for i, url in enumerate(["a", "a", "b"])]
+        miss = mock.Mock(return_value=None)
+        with quiet()[1]:
+            for _ in range(2):
+                found, missing = ew.run(rows, ew.DEFAULT_ORDER, False,
+                                        {name: miss for name in ew.DEFAULT_ORDER})
+                self.assertEqual(found, [])
+                self.assertEqual([r["index"] for r in missing], [0, 1, 2])
+                self.assertEqual(missing[0]["tried"], missing[1]["tried"])
+        self.assertEqual(miss.call_count, 16)
+
+    def test_email_waterfall_retries_errors_and_keeps_first_winner(self):
+        ew = load("05-email-waterfall/scripts/email_waterfall.py")
+        first = mock.Mock(side_effect=[RuntimeError("busy"), dict(email="A@b.example", source="first")])
+        second = mock.Mock(return_value=dict(email="a@b.example", source="second"))
+        with quiet()[1]:
+            found, missing = ew.run([dict(index=i) for i in range(3)], ["first", "second"],
+                                    False, dict(first=first, second=second))
+        self.assertEqual((first.call_count, second.call_count), (2, 1))
+        self.assertEqual([(r["index"], r["email_source"]) for r in found], [(0, "second")])
+        self.assertEqual(missing, [])
+
     def test_email_waterfall_dedupes(self):
         ew = load("05-email-waterfall/scripts/email_waterfall.py")
         rows = [{"email": "a@acme.example", "people_source": "clay"}, {"email": "A@acme.example", "people_source": "blitz"}]

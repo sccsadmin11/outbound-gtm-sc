@@ -25,13 +25,19 @@ import providers  # noqa: E402
 DEFAULT_ORDER = ["quickenrich", "blitz", "getleads", "prospeo"]
 
 
-def find_email(row: dict, order: list[str], fns: dict | None = None) -> tuple[dict | None, list[str]]:
+def find_email(row: dict, order: list[str], fns: dict | None = None, *, cache=None) -> tuple[dict | None, list[str]]:
     fns = fns or providers.EMAIL_PROVIDERS
     domain = normalize_domain(row.get("domain", ""))
     tried = []
-    for name in order:
+    # Match the contact fields consumed by the adapters, excluding row metadata.
+    contact = (domain, row.get("company_name", ""), row.get("linkedin_url"),
+               row.get("full_name"), row.get("first_name"), row.get("last_name"))
+    for tier, name in enumerate(order):
+        key = (tier, name, contact)
         try:
-            if name == "prospeo":
+            if cache is not None and key in cache:
+                hit = cache[key]
+            elif name == "prospeo":
                 hit = fns[name](row, domain, row.get("company_name", ""))
             else:
                 hit = fns[name](row, domain)
@@ -41,6 +47,9 @@ def find_email(row: dict, order: list[str], fns: dict | None = None) -> tuple[di
         except SystemExit as e:
             tried.append(f"{name}: skipped ({str(e).splitlines()[0]})")
             continue
+        # Exceptions skip this assignment so later rows can retry failed tiers.
+        if cache is not None:
+            cache[key] = hit
         if hit and "@" in hit.get("email", ""):
             tried.append(f"{name}: found")
             return hit, tried
@@ -50,13 +59,14 @@ def find_email(row: dict, order: list[str], fns: dict | None = None) -> tuple[di
 
 def run(rows: list[dict], order: list[str], ignore_existing: bool, fns: dict | None = None):
     found, missing = [], []
+    cache = {}
     for r in rows:
         r = dict(r)
         if r.get("email") and not ignore_existing:
             r["email_source"] = r.get("people_source", "") + " (from people step)"
             found.append(r)
             continue
-        hit, tried = find_email(r, order, fns)
+        hit, tried = find_email(r, order, fns, cache=cache)
         log(f"{r.get('full_name')} @ {r.get('domain')}: " + " -> ".join(tried))
         if hit:
             r.update(email=hit["email"], email_status=hit.get("email_status", ""), email_source=hit["source"])
